@@ -4,11 +4,7 @@ const $=id=>document.getElementById(id);
 let games=[],page=0;
 const size=30;
 const normalize=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-const sources=[
- ['Steam','https://store.steampowered.com/search/?term='],
- ['PCGamingWiki','https://www.pcgamingwiki.com/w/index.php?search='],
- ['ModDB','https://www.moddb.com/search?q=']
-];
+const sources=[['Online-Fix.me','https://online-fix.me/']];
 function render(){
  const q=normalize($('filter').value.trim());
  const filtered=games.filter(g=>normalize(g.name).includes(q));
@@ -21,8 +17,8 @@ function render(){
   const state=document.createElement('td');state.textContent='Sin verificar';
   const actions=document.createElement('td');
   for(const [label,url] of sources){
-   const a=document.createElement('a');a.textContent='Buscar en '+label;
-   a.href=url+encodeURIComponent(g.name.trim());a.target='_blank';a.rel='noopener noreferrer';actions.append(a);
+   const a=document.createElement('a');a.textContent='Abrir '+label;
+   a.href=url;a.target='_blank';a.rel='noopener noreferrer';actions.append(a);
   }
   tr.append(name,state,actions);fragment.append(tr);
  }
@@ -42,7 +38,7 @@ async function load(){
    if(data.length<limit)break;
   }
   games=result;page=0;render();$('app').hidden=false;
-  $('status').textContent='Catálogo cargado. Las búsquedas se abren por nombre; los resultados requieren revisión manual.';
+  $('status').textContent='Catálogo cargado. El enlace abre la página de referencia; la consulta es manual.';
  }catch(e){$('status').textContent='No se pudo cargar el catálogo. '+(e.message||'Error desconocido');$('app').hidden=false;}
  finally{$('reload').disabled=false;}
 }
