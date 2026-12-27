@@ -20,7 +20,7 @@ fs.writeFileSync(path.join(distDir, 'assets', 'config.js'), config);
 console.log('Build completo: carpeta dist creada correctamente.');
 
 /* AREA 51 — prueba aislada de búsqueda de imágenes, solo en esta rama Preview.
-   No modifica la galería, no descarga imágenes, no escribe en Supabase.
+   Sólo añade referencias temporales al HTML generado en Preview; no escribe en Supabase.
    La clave se usa exclusivamente en solicitudes del servidor a SteamGridDB. */
 if (process.env.VERCEL_ENV === 'preview' &&
     process.env.VERCEL_GIT_COMMIT_REF === 'preview-portadas-piloto-20261227') {
@@ -29,7 +29,7 @@ if (process.env.VERCEL_ENV === 'preview' &&
     const key = process.env.STEAMGRIDDB_API_KEY;
     const endpoint = 'https://www.steamgriddb.com/api/v2';
     const report = { scope: 'preview', target: '600x900', tested: pilotTitles.length, results: [],
-      note: 'Metadatos de candidatos para revisión informativa. No se descargó ni publicó ninguna imagen. La coincidencia de nombre no acredita derechos de uso.' };
+      note: 'Metadatos de candidatos para revisión informativa. Se muestran referencias remotas de candidatos sólo en esta vista previa informativa. No se guardan imágenes ni se acredita permiso de uso comercial.' };
     const normal = value => String(value ?? '').replace(/[™®©]/g,'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9]+/g,' ').trim();
     const cleanText = value => typeof value === 'string' ? value.slice(0,150) : null;
     let halt = key ? null : 'API_KEY_NO_DISPONIBLE';
@@ -56,6 +56,19 @@ if (process.env.VERCEL_ENV === 'preview' &&
         && g.nsfw !== true && g.humor !== true && g.epilepsy !== true
         && (!g.mime || ['image/png','image/jpeg','image/webp'].includes(g.mime));
     }
+    function allowedImage(value) {
+      if (typeof value !== 'string') return null;
+      try {
+        const u = new URL(value);
+        if (u.protocol!=='https:' || u.username || u.password || u.search || u.hash) return null;
+        const host=u.hostname.toLowerCase();
+        const direct=['cdn.steamgriddb.com','steamgriddb.com','www.steamgriddb.com','steamgriddb.s3.amazonaws.com'].includes(host) ||
+          (host==='s3.amazonaws.com' && u.pathname.startsWith('/steamgriddb/'));
+        if (!direct || !/\.(png|jpe?g|webp)$/i.test(u.pathname)) return null;
+        return u.href;
+      } catch { return null; }
+    }
+    const priorIds = {"3on3 FreeStyle: Rebound":317750,"7 Days Blood Moons":662464,"60 Seconds! Reatomized":585359,"A Little to the Left":730920,"A Plague Tale: Innocence":86773,"A Plague Tale: Requiem":653737,"A Quiet Place: The Road Ahead":713702,"A Way Out":38323,"Absolum":565293};
     for (const title of pilotTitles) {
       const entry = {title,status:'pendiente'};
       report.results.push(entry);
@@ -74,9 +87,9 @@ if (process.env.VERCEL_ENV === 'preview' &&
         const grids = await request('/grids/game/'+game.id+'?dimensions=600x900&types=static&nsfw=false&humor=false&epilepsy=false');
         const valid = grids.filter(safeCandidate);
         entry.candidateCount = valid.length;
-        entry.candidates = valid.sort((a,b)=>(Number(b.score)||0)-(Number(a.score)||0)).slice(0,3).map(g=>({
+        entry.candidates = valid.sort((a,b)=>Number(b.id===priorIds[title])-Number(a.id===priorIds[title])||(Number(b.score)||0)-(Number(a.score)||0)).slice(0,3).map(g=>({
           id:g.id, width:Number(g.width),height:Number(g.height),style:cleanText(g.style),score: Number.isFinite(g.score) ? g.score : null,
-          author:cleanText(g.author?.name), source:'https://www.steamgriddb.com/grid/'+g.id
+          author:cleanText(g.author?.name), source:'https://www.steamgriddb.com/grid/'+g.id, image:allowedImage(g.url) || allowedImage(g.thumb)
         }));
         entry.status = valid.length ? 'candidatos_para_revision' : 'sin_portada_600x900';
       } catch(error) {
@@ -84,6 +97,43 @@ if (process.env.VERCEL_ENV === 'preview' &&
       }
     }
     report.summary = report.results.reduce((acc,item)=>{acc[item.status]=(acc[item.status]||0)+1;return acc;},{});
+
+    const candidateMap = Object.fromEntries(report.results.filter(e=>e.status==='candidatos_para_revision' && e.game?.verified).map(e=>{
+      const c=e.candidates.find(item=>item.image);
+      return [e.title, c ? {image:c.image,source:c.source,id:c.id} : null];
+    }).filter(([,c])=>c));
+    // Comprobar desde el servidor si las referencias responden como imágenes,
+    // sin enviar la clave ni descargar los archivos.
+    const checks=await Promise.all(Object.entries(candidateMap).map(async ([title,c])=>{
+      try {
+        const response=await fetch(c.image,{method:'HEAD',redirect:'error',signal:AbortSignal.timeout(8000)});
+        return {title,http:response.status,imageType:response.headers.get('content-type')?.split(';')[0] || null};
+      } catch { return {title,http:null,imageType:null}; }
+    }));
+    report.preview = { linked:Object.keys(candidateMap).length, headChecks:checks };
+    const previewPath=path.join(distDir,'biblioteca-preview.html');
+    let html=fs.readFileSync(previewPath,'utf8');
+    const replace=(from,to)=>{if(!html.includes(from))throw Error('plantilla no coincide');html=html.replace(from,to)};
+    const data=JSON.stringify(candidateMap).replace(/</g,'\\u003c');
+    replace('<script>\n\'use strict\';','<script id="pilot-cover-data" type="application/json">'+data+'</script>\n<script>\n\'use strict\';');
+    replace('  const index = titles.map', `  const pilot = new Map(Object.entries(JSON.parse($('pilot-cover-data').textContent)).filter(([title,record])=>titles.includes(title)&&!covers.has(title)&&typeof record?.image==='string'));
+  const archivedCount=covers.size;
+  for(const [title,record] of pilot)covers.set(title,record.image);
+  const index = titles.map`);
+    replace("covers.size+' títulos con portada archivada · '+(titles.length-covers.size)+' pendientes'","archivedCount+' portadas archivadas · '+pilot.size+' candidatas SteamGridDB (revisión) · '+(titles.length-covers.size)+' pendientes'");
+    replace('Imágenes reutilizadas del archivo anterior para revisión.','Portadas archivadas y candidatas de SteamGridDB para revisión visual; no autorizadas para publicación comercial.');
+    replace('<option value="with">Con portada</option>','<option value="with">Con portada</option><option value="pilot">Candidatas SteamGridDB</option>');
+    replace("(filter==='all'||(filter==='with'?covers.has(item.title):!covers.has(item.title)))","(filter==='all'||(filter==='with'?covers.has(item.title):filter==='pilot'?pilot.has(item.title):!covers.has(item.title)))");
+    replace('card.append(cover,name);return card;',`card.append(cover,name);
+    if(pilot.has(title)){
+      const sourceLink=document.createElement('a');sourceLink.className='candidate-source';sourceLink.textContent='Candidata · SteamGridDB ↗';
+      sourceLink.href=pilot.get(title).source;sourceLink.target='_blank';sourceLink.rel='noopener noreferrer';
+      sourceLink.setAttribute('aria-label','Revisar portada candidata de '+title+' en SteamGridDB');
+      card.append(sourceLink);
+    }
+    return card;`);
+    replace('</style>','.candidate-source{display:block;padding:0 12px 10px;color:#a9dba0;font-size:10px;line-height:1.3}.candidate-source:hover{text-decoration:underline}.list .candidate-source{padding:8px 10px;flex-shrink:0}@media(max-width:480px){.candidate-source{padding:0 9px 8px;font-size:9px}.list .candidate-source{white-space:normal;max-width:95px}}\n</style>');
+    fs.writeFileSync(previewPath,html,'utf8');
     fs.writeFileSync(path.join(distDir,'preview-portadas-piloto.json'),JSON.stringify(report,null,2)+'\n','utf8');
     console.log('AREA51 piloto SteamGridDB: '+JSON.stringify(report.summary));
   })().catch(()=>{console.error('AREA51: fallo en prueba de portadas, galería sin cambios.');});
