@@ -56,15 +56,20 @@ if (process.env.VERCEL_ENV === 'preview' &&
         && g.nsfw !== true && g.humor !== true && g.epilepsy !== true
         && (!g.mime || ['image/png','image/jpeg','image/webp'].includes(g.mime));
     }
+    function imageMeta(value){
+      if(typeof value!=='string')return {type:typeof value};
+      try{const u=new URL(value);return {protocol:u.protocol,host:u.hostname,extension:u.pathname.match(/\.[a-zA-Z0-9]{2,5}$/)?.[0]||null,queryKeys:[...u.searchParams.keys()]};}catch{return {type:'invalid-url'};}
+    }
     function allowedImage(value) {
       if (typeof value !== 'string') return null;
       try {
         const u = new URL(value);
-        if (u.protocol!=='https:' || u.username || u.password || u.search || u.hash) return null;
+        if (u.protocol!=='https:' || u.username || u.password || u.hash || u.port) return null;
         const host=u.hostname.toLowerCase();
-        const direct=['cdn.steamgriddb.com','steamgriddb.com','www.steamgriddb.com','steamgriddb.s3.amazonaws.com'].includes(host) ||
+        const direct=host==='steamgriddb.com'||host.endsWith('.steamgriddb.com')||host==='steamgriddb.s3.amazonaws.com'||
           (host==='s3.amazonaws.com' && u.pathname.startsWith('/steamgriddb/'));
-        if (!direct || !/\.(png|jpe?g|webp)$/i.test(u.pathname)) return null;
+        if (!direct) return null;
+        for(const [k,v] of u.searchParams)if(!['v','width','height','size','format','quality','w','h'].includes(k)||!/^[-a-zA-Z0-9_.]{1,40}$/.test(v))return null;
         return u.href;
       } catch { return null; }
     }
@@ -89,7 +94,7 @@ if (process.env.VERCEL_ENV === 'preview' &&
         entry.candidateCount = valid.length;
         entry.candidates = valid.sort((a,b)=>Number(b.id===priorIds[title])-Number(a.id===priorIds[title])||(Number(b.score)||0)-(Number(a.score)||0)).slice(0,3).map(g=>({
           id:g.id, width:Number(g.width),height:Number(g.height),style:cleanText(g.style),score: Number.isFinite(g.score) ? g.score : null,
-          author:cleanText(g.author?.name), source:'https://www.steamgriddb.com/grid/'+g.id, image:allowedImage(g.url) || allowedImage(g.thumb)
+          author:cleanText(g.author?.name), source:'https://www.steamgriddb.com/grid/'+g.id, image:allowedImage(g.url) || allowedImage(g.thumb), imageMeta:{url:imageMeta(g.url),thumb:imageMeta(g.thumb)}
         }));
         entry.status = valid.length ? 'candidatos_para_revision' : 'sin_portada_600x900';
       } catch(error) {
